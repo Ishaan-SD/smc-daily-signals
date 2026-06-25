@@ -2,11 +2,11 @@ from data_fetcher import DataFetcher
 from signal_processor import SignalProcessor
 from notifier import WhatsAppNotifier
 from email_notifier import EmailNotifier
+from db_manager import DatabaseManager
 
 # NIFTY 50 Indian Stocks (NSE Format)
 NSE_TICKERS = [
-    # --- Column 1 ---
-    "3BBLACKBIO.NS",    # 3B BLACKBIO
+    "3BBLACKBIO.NS", # 3B BLACKBIO
     "ADANIPORTS.NS", # ADANI PORT
     "BAJAJHLDNG.NS", # BAJAJ HOLDING
     "BHARTIARTL.NS", # AIRTEL
@@ -93,32 +93,59 @@ NSE_TICKERS = [
     "IKS.NS"         #INVENTURUS KNOWLEDGE SOLUTIONS
 
 ]
-
 ALL_TICKERS = NSE_TICKERS
 
-def run_daily_market_scan():
-    print(f"Initiating Daily Scan for {len(ALL_TICKERS)} Assets...")
+def seed_initial_watchlist(db):
+    """
+    Checks if the database is empty. If it is, it mass-imports 
+    your hardcoded ALL_TICKERS list so you don't lose them.
+    """
+    current_watchlist = db.get_watchlist()
+    if not current_watchlist:
+        print("[INFO] First run detected. Seeding database with initial tickers...")
+        for ticker in ALL_TICKERS:
+            # Quickly determine the asset class based on the suffix
+            if ticker.endswith(".BO"):
+                asset_class = "Indian Stock (BSE)"
+            else:
+                asset_class = "Indian Stock (NSE)"
+            
+            db.add_ticker(ticker, asset_class)
+        print(f"[SUCCESS] Migrated {len(ALL_TICKERS)} tickers into the database.")
+
+# Inside main.py
+def run_daily_market_scan(receiver_email=None):
+    db = DatabaseManager()
     
-    # 1. Fetch Data
-    fetcher = DataFetcher(tickers=ALL_TICKERS)
+    seed_initial_watchlist(db)
+    tracked_assets = db.get_watchlist()
+    
+    if not tracked_assets:
+        print("[INFO] Watchlist is empty.")
+        return [] # Return empty list here
+
+    print(f"Initiating Daily Scan for {len(tracked_assets)} Assets...")
+    
+    fetcher = DataFetcher(tickers=tracked_assets)
     market_data = fetcher.fetch_data(period="1y", interval="1d")
     
-    # 2. Process Signals
     processor = SignalProcessor()
     active_signals = processor.generate_signals(market_data)
     
-    # Initialize the notifier early so we can use it in both scenarios
-    notifier = EmailNotifier() # Swap to WhatsAppNotifier() if preferred
+    if active_signals:
+        db.save_signals(active_signals)
     
-    # 3. Dispatch Alerts
-    if not active_signals:
-        print("[INFO] No Smart Money Concept signals detected today. Sending heartbeat notification...")
-        # Pass the empty list so your notifier sends an "All Clear" email
-        notifier.send_summary(signals=[], interval="1d")
-        return
+    if receiver_email:
+        try:
+            notifier = EmailNotifier(receiver_email=receiver_email) 
+            notifier.send_summary(signals=active_signals, interval="1d")
+        except Exception as e:
+            print(f"[ERROR] Could not send email: {e}")
+    else:
+        print("[INFO] No receiver_email provided, skipping email notification.")
 
-    print(f"[INFO] Found {len(active_signals)} signals! Dispatching consolidated message...")
-    notifier.send_summary(signals=active_signals, interval="1d")
-
+    # Return the signals so the UI can read them
+    return active_signals
+  
 if __name__ == "__main__":
     run_daily_market_scan()

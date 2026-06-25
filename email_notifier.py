@@ -1,16 +1,23 @@
 import os
+import sys
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from dotenv import load_dotenv
 
-load_dotenv()
+# Resolve the path whether running locally or inside the PyInstaller .exe
+if getattr(sys, 'frozen', False):
+    env_path = os.path.join(sys._MEIPASS, '.env')
+else:
+    env_path = '.env'
+
+load_dotenv(dotenv_path=env_path)
 
 class EmailNotifier:
-    def __init__(self):
+    def __init__(self,receiver_email):
         self.sender_email = os.environ.get('SENDER_EMAIL')
         self.sender_password = os.environ.get('SENDER_PASSWORD')
-        self.receiver_email = os.environ.get('RECEIVER_EMAIL')
+        self.receiver_email = receiver_email
         
         if not self.sender_email or not self.sender_password:
             raise ValueError("Email credentials not found in environment variables.")
