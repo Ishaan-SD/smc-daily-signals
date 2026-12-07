@@ -44,26 +44,41 @@ class SignalProcessor:
         return fvg_condition
     
 
+    def _detect_order_block(self, df: pd.DataFrame, direction: str, swing_length: int = 5) -> pd.Series:
+        """
+        Translates LuxAlgo Order Block logic: an OB is confirmed on the first
+        Break of Structure (BOS) past the most recent un-broken swing pivot.
+        """
+        window = swing_length * 2 + 1
+
+        if direction == "bullish":
+            is_pivot = df['High'] == df['High'].rolling(window=window, center=True).max()
+            active_pivot = df['High'].where(is_pivot).ffill()
+            is_broken = df['Close'] > active_pivot
+        elif direction == "bearish":
+            is_pivot = df['Low'] == df['Low'].rolling(window=window, center=True).min()
+            active_pivot = df['Low'].where(is_pivot).ffill()
+            is_broken = df['Close'] < active_pivot
+        else:
+            raise ValueError(f"Unsupported order block direction: {direction}")
+
+        # Trigger only once per pivot (mirrors LuxAlgo's `not pivot.crossed`)
+        pivot_id = is_pivot.cumsum()
+        already_broken = is_broken.groupby(pivot_id).cummax().astype(bool)
+        prev_broken = already_broken.groupby(pivot_id).shift(1, fill_value=False).astype(bool)
+        return (already_broken & ~prev_broken).fillna(False)
+
     def detect_bullish_order_block(self, df: pd.DataFrame, swing_length=5) -> pd.Series:
         """
-        Translates LuxAlgo OB logic: OB is confirmed only when a BOS occurs.
+        Translates LuxAlgo Bullish OB logic (Blue Box): confirmed on bullish BOS.
         """
-        # 1. Detect Swing Highs (Pivots)
-        # LuxAlgo uses high[size] > ta.highest(size) logic
-        df['is_swing_high'] = (df['High'] == df['High'].rolling(window=swing_length*2, center=True).max())
-        
-        # 2. Track the most recent un-broken Pivot High
-        # We use ffill() to keep the "level to beat" active
-        df['active_pivot_high'] = df['High'].where(df['is_swing_high']).ffill()
-        
-        # 3. Detect the Break of Structure (BOS)
-        # LuxAlgo: ta.crossover(close, p_ivot.currentLevel)
-        df['has_bos'] = (df['Close'] > df['active_pivot_high']) & (df['Close'].shift(1) <= df['active_pivot_high'].shift(1))
-        
-        # 4. Identify the OB candle (The Blue Box source)
-        # LuxAlgo looks for the candle with the lowest 'Parsed Low' between the pivot and the break
-        # For a trigger alert, we return True on the bar where 'has_bos' is True
-        return df['has_bos']
+        return self._detect_order_block(df, direction="bullish", swing_length=swing_length)
+
+    def detect_bearish_order_block(self, df: pd.DataFrame, swing_length=5) -> pd.Series:
+        """
+        Translates LuxAlgo Bearish OB logic (Red Box / Sell Block): confirmed on bearish BOS.
+        """
+        return self._detect_order_block(df, direction="bearish", swing_length=swing_length)
 
     def generate_signals(self, stock_data_dict: dict) -> list:
         """
@@ -78,6 +93,7 @@ class SignalProcessor:
                 
             df['Bullish_FVG'] = self.detect_bullish_fvg(df)
             df['Bullish_OB'] = self.detect_bullish_order_block(df)
+            df['Bearish_OB'] = self.detect_bearish_order_block(df)
             
             # Reverted to iloc[-1]. Since we run this EOD, index -1 is the completed daily candle.
             latest_data = df.iloc[-1] 
@@ -92,6 +108,13 @@ class SignalProcessor:
                     "date": latest_time,
                     "price": close_price,
                     "signal_type": "🟦 Bullish Order Block"
+                })
+            if latest_data['Bearish_OB']:
+                alerts.append({
+                    "ticker": ticker,
+                    "date": latest_time,
+                    "price": close_price,
+                    "signal_type": "🟥 Bearish Order Block"
                 })
             # uncomment below if we need to send Bullish FVG signals
             # elif latest_data['Bullish_FVG']:
